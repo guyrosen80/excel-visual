@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Excel Visual Upgrader</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  :root {
+    --navy: #1B3A5C;
+    --navy-2: #2A5080;
+    --light-blue: #D6E4F0;
+    --row-alt: #F5F8FB;
+    --border: #BFCCD9;
+    --text: #222;
+    --muted: #666;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; font-family: Arial, Helvetica, sans-serif; color: var(--text); background: #fff; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 48px 24px 80px; }
+  h1 { color: var(--navy); font-size: 34px; margin: 0 0 4px; }
+  .subtitle { color: var(--muted); font-size: 14px; margin-bottom: 32px; }
+  .card {
+    background: var(--row-alt); border: 1px solid var(--light-blue);
+    border-radius: 10px; padding: 22px; margin-bottom: 20px;
+  }
+  .card h3 { margin: 0 0 14px; color: var(--navy); font-size: 15px; letter-spacing: .04em; text-transform: uppercase; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  input[type=text] {
+    width: 100%; padding: 10px 12px; font: inherit;
+    border: 1px solid var(--border); border-radius: 6px; background: white;
+  }
+  .drop {
+    border: 2px dashed var(--light-blue); border-radius: 10px; padding: 36px;
+    text-align: center; background: white; cursor: pointer; transition: .15s;
+  }
+  .drop:hover, .drop.hover { border-color: var(--navy); background: #fafcff; }
+  .drop .hint { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .filename { margin-top: 10px; font-weight: 600; color: var(--navy); }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; }
+  .row label.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 14px; margin: 0; }
+  input[type=checkbox] { accent-color: var(--navy); width: 16px; height: 16px; }
+  button {
+    background: var(--navy); color: white; border: 0; border-radius: 6px;
+    padding: 12px 24px; font: 600 14px Arial, sans-serif; cursor: pointer;
+    transition: .15s;
+  }
+  button:hover:not(:disabled) { background: var(--navy-2); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .status { margin-top: 16px; font-size: 14px; }
+  .status.ok { color: #1a6b3a; }
+  .status.err { color: #a0281d; }
+  .foot { margin-top: 40px; font-size: 12px; color: var(--muted); }
+  progress { width: 100%; height: 6px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Excel Visual Upgrader</h1>
+    <div class="subtitle">Upload a spreadsheet → get back a professionally designed version. Values and number formats preserved.</div>
+
+    <div class="card">
+      <h3>1 · Upload</h3>
+      <div id="drop" class="drop">
+        <div><strong>Click to choose</strong> or drag an <code>.xlsx</code> file here</div>
+        <div class="hint">Files never leave your browser — processing is 100% local.</div>
+        <div id="fname" class="filename"></div>
+      </div>
+      <input id="file" type="file" accept=".xlsx" hidden />
+    </div>
+
+    <div class="card">
+      <h3>2 · Options</h3>
+      <label for="title">Report title (optional)</label>
+      <input id="title" type="text" placeholder="Leave blank to use sheet names" />
+      <div style="height: 16px"></div>
+      <label class="check" style="margin-bottom: 10px"><input id="dash" type="checkbox" /> Add a Dashboard sheet with KPI cards &amp; ranked bars</label>
+      <div id="dashOpts" class="row" style="display:none; padding-left: 24px;">
+        <label class="check"><input type="checkbox" class="chart" value="kpi" checked /> KPI cards</label>
+        <label class="check"><input type="checkbox" class="chart" value="rank" checked /> Ranked bars (top / bottom)</label>
+        <label class="check"><input type="checkbox" class="chart" value="summary" checked /> Summary stats</label>
+      </div>
+    </div>
+
+    <button id="go" disabled>Generate designed spreadsheet</button>
+    <div id="status" class="status"></div>
+    <progress id="bar" value="0" max="100" style="display:none"></progress>
+
+    <div class="foot">Design: Arial, navy section bands (#1B3A5C), light-blue headers (#D6E4F0), banded rows, number formats preserved.</div>
+  </div>
+
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+// =========================================================
+// Design standard
+// =========================================================
+const NAVY = 'FF1B3A5C';
+const LIGHT_BLUE = 'FFD6E4F0';
+const ROW_ALT = 'FFF5F8FB';
+const GRAY = 'FF666666';
+const BORDER_GRAY = 'FFBFCCD9';
+const FONT_NAME = 'Arial';
+
+const thinBorder = {
+  top: { style: 'thin', color: { argb: BORDER_GRAY } },
+  left: { style: 'thin', color: { argb: BORDER_GRAY } },
+  right: { style: 'thin', color: { argb: BORDER_GRAY } },
+  bottom: { style: 'thin', color: { argb: BORDER_GRAY } },
+};
+
+const isNum = v => typeof v === 'number' && !isNaN(v);
+
+function findHeaderRow(ws) {
+  const scanTo = Math.min(ws.rowCount, 15);
+  for (let r = 1; r <= scanTo; r++) {
+    const row = ws.getRow(r);
+    const vals = [];
+    row.eachCell({ includeEmpty: false }, c => vals.push(c.value));
+    const nonEmpty = vals.filter(v => v !== null && v !== undefined && String(v).trim() !== '');
+    if (nonEmpty.length < 2) continue;
+    if (nonEmpty.every(v => typeof v === 'string')) {
+      const nxt = ws.getRow(r + 1);
+      let hasAny = false;
+      nxt.eachCell({ includeEmpty: false }, () => { hasAny = true; });
+      if (hasAny) return r;
+    }
+  }
+  return 1;
+}
+
+function autoColumnWidths(ws) {
+  ws.columns.forEach(col => {
+    let maxLen = 10;
+    col.eachCell({ includeEmpty: false }, cell => {
+      const v = cell.value;
+      if (v === null || v === undefined) return;
+      const s = (typeof v === 'object' && v.richText)
+        ? v.richText.map(r => r.text).join('')
+        : String(v);
+      if (s.length > maxLen) maxLen = s.length;
+    });
+    col.width = Math.min(Math.max(maxLen + 3, 12), 42);
+  });
+}
+
+function styleWorksheet(ws, reportTitle) {
+  if (ws.rowCount === 0 || ws.columnCount === 0) return;
+
+  const headerRow = findHeaderRow(ws);
+  const colCount = ws.columnCount;
+  const title = (reportTitle || ws.name).toString();
+
+  // Insert two rows at the top (title + subtitle)
+  ws.spliceRows(1, 0, [], []);
+  const newHeaderRow = headerRow + 2;
+
+  // Title
+  const tRow = ws.getRow(1);
+  tRow.getCell(1).value = title.toUpperCase();
+  tRow.getCell(1).font = { name: FONT_NAME, size: 16, bold: true, color: { argb: NAVY } };
+  tRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+  tRow.height = 28;
+  ws.mergeCells(1, 1, 1, Math.max(colCount, 1));
+
+  // Subtitle
+  const sRow = ws.getRow(2);
+  sRow.getCell(1).value = `Generated report  •  sheet: ${ws.name}`;
+  sRow.getCell(1).font = { name: FONT_NAME, size: 10, italic: true, color: { argb: GRAY } };
+  sRow.getCell(1).alignment = { horizontal: 'left', vertical: 'middle' };
+  sRow.height = 16;
+  ws.mergeCells(2, 1, 2, Math.max(colCount, 1));
+
+  // Header row styling
+  const hRow = ws.getRow(newHeaderRow);
+  hRow.height = 26;
+  for (let c = 1; c <= colCount; c++) {
+    const cell = hRow.getCell(c);
+    cell.font = { name: FONT_NAME, size: 11, bold: true, color: { argb: NAVY } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT_BLUE } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    cell.border = thinBorder;
+  }
+
+  // Body rows
+  for (let r = newHeaderRow + 1; r <= ws.rowCount; r++) {
+    const row = ws.getRow(r);
+    const alt = ((r - newHeaderRow) % 2 === 0);
+    let rowHasContent = false;
+    for (let c = 1; c <= colCount; c++) {
+      const cell = row.getCell(c);
+      const v = cell.value;
+      if (v !== null && v !== undefined && String(v).trim() !== '') rowHasContent = true;
+
+      // preserve existing numFmt; only set if numeric and still General
+      if (isNum(v) && (!cell.numFmt || cell.numFmt === 'General')) {
+        if (Number.isInteger(v)) cell.numFmt = '#,##0';
+        else if (Math.abs(v) < 10) cell.numFmt = '0.00';
+        else cell.numFmt = '#,##0.00';
+      }
+
+      const boldFirst = (c === 1 && typeof v === 'string');
+      cell.font = {
+        name: FONT_NAME, size: 10,
+        bold: boldFirst,
+        color: { argb: boldFirst ? NAVY : 'FF222222' }
+      };
+      cell.border = thinBorder;
+      if (alt && rowHasContent) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ROW_ALT } };
+      }
+      cell.alignment = isNum(v)
+        ? { horizontal: 'right', vertical: 'middle' }
+        : { horizontal: 'left', vertical: 'middle', indent: 1 };
+    }
+    if (rowHasContent) row.height = 20;
+  }
+
+  autoColumnWidths(ws);
+  ws.views = [{ showGridLines: false, state: 'frozen', ySplit: newHeaderRow }];
+}
+
+// =========================================================
+// Dashboard generator
+// =========================================================
+function detectTable(ws) {
+  const max = Math.min(ws.rowCount, 20);
+  let headerRow = null;
+  for (let r = 1; r <= max; r++) {
+    const row = ws.getRow(r);
+    const vals = [];
+    row.eachCell({ includeEmpty: false }, c => vals.push(c.value));
+    const strs = vals.filter(v => typeof v === 'string' && v.trim());
+    if (strs.length >= 2 && strs.length === vals.length) {
+      const nxt = ws.getRow(r + 1);
+      let hasNum = false;
+      nxt.eachCell({ includeEmpty: false }, c => { if (isNum(c.value)) hasNum = true; });
+      if (hasNum) { headerRow = r; break; }
+    }
+  }
+  if (!headerRow) return null;
+
+  let lastData = headerRow;
+  for (let r = headerRow + 1; r <= ws.rowCount; r++) {
+    const row = ws.getRow(r);
+    let any = false;
+    row.eachCell({ includeEmpty: false }, c => { if (c.value !== null && c.value !== undefined) any = true; });
+    if (any) lastData = r; else break;
+  }
+  return { headerRow, firstData: headerRow + 1, lastData, nCols: ws.columnCount };
+}
+
+function numericColumns(ws, info) {
+  const cols = [];
+  for (let c = 1; c <= info.nCols; c++) {
+    let nums = 0, total = 0;
+    for (let r = info.firstData; r <= info.lastData; r++) {
+      const v = ws.getRow(r).getCell(c).value;
+      if (v !== null && v !== undefined) total++;
+      if (isNum(v)) nums++;
+    }
+    if (nums >= Math.max(2, Math.floor((info.lastData - info.firstData + 1) / 2))) cols.push(c);
+  }
+  return cols;
+}
+
+function addDashboard(wb, opts) {
+  const src = wb.worksheets[0];
+  const info = detectTable(src);
+  if (!info) return;
+  const numCols = numericColumns(src, info);
+  if (numCols.length === 0) return;
+
+  // label column: first non-numeric
+  let labelCol = 1;
+  for (let c = 1; c <= info.nCols; c++) {
+    if (!numCols.includes(c)) { labelCol = c; break; }
+  }
+
+  // Remove prior dashboard
+  const existing = wb.getWorksheet('Dashboard');
+  if (existing) wb.removeWorksheet(existing.id);
+  const ws = wb.addWorksheet('Dashboard', { views: [{ showGridLines: false }] });
+  // Move Dashboard to first position
+  wb._worksheets = [undefined].concat(wb.worksheets.filter(w => w && w.name === 'Dashboard'))
+                              .concat(wb.worksheets.filter(w => w && w.name !== 'Dashboard'));
+  // Fix orderNo
+  wb.worksheets.forEach((w, i) => { if (w) w.orderNo = i; });
+
+  // Columns
+  for (let c = 1; c <= 16; c++) ws.getColumn(c).width = 12;
+
+  // Title
+  ws.getRow(1).getCell(1).value = 'DASHBOARD';
+  ws.getRow(1).getCell(1).font = { name: FONT_NAME, size: 18, bold: true, color: { argb: NAVY } };
+  ws.getRow(1).height = 32;
+  ws.mergeCells(1, 1, 1, 16);
+
+  ws.getRow(2).getCell(1).value = `Auto-generated from sheet: ${src.name}`;
+  ws.getRow(2).getCell(1).font = { name: FONT_NAME, size: 10, italic: true, color: { argb: GRAY } };
+  ws.mergeCells(2, 1, 2, 16);
+
+  let cursor = 4;
+
+  // KPI cards (top 4 numeric cols: average)
+  if (opts.kpi) {
+    const kpis = numCols.slice(0, 4);
+    kpis.forEach((c, i) => {
+      const header = src.getRow(info.headerRow).getCell(c).value ?? `Col ${c}`;
+      const vals = [];
+      for (let r = info.firstData; r <= info.lastData; r++) {
+        const v = src.getRow(r).getCell(c).value;
+        if (isNum(v)) vals.push(v);
+      }
+      if (!vals.length) return;
+      const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+      const col = 1 + i * 4;
+
+      const lbl = ws.getRow(cursor).getCell(col);
+      lbl.value = String(header).toUpperCase();
+      lbl.font = { name: FONT_NAME, size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+      lbl.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } };
+      lbl.alignment = { horizontal: 'center', vertical: 'middle' };
+      ws.mergeCells(cursor, col, cursor, col + 2);
+      ws.getRow(cursor).height = 22;
+
+      const val = ws.getRow(cursor + 1).getCell(col);
+      val.value = Math.round(avg * 100) / 100;
+      val.font = { name: FONT_NAME, size: 18, bold: true, color: { argb: NAVY } };
+      val.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT_BLUE } };
+      val.alignment = { horizontal: 'center', vertical: 'middle' };
+      val.numFmt = '#,##0.00';
+      ws.mergeCells(cursor + 1, col, cursor + 2, col + 2);
+      ws.getRow(cursor + 1).height = 26;
+      ws.getRow(cursor + 2).height = 14;
+
+      const cap = ws.getRow(cursor + 3).getCell(col);
+      cap.value = 'average';
+      cap.font = { name: FONT_NAME, size: 9, italic: true, color: { argb: GRAY } };
+      cap.alignment = { horizontal: 'center' };
+      ws.mergeCells(cursor + 3, col, cursor + 3, col + 2);
+    });
+    cursor += 6;
+  }
+
+  // Ranked bars (for first numeric col): text bars made of block chars
+  if (opts.rank && numCols.length) {
+    const c = numCols[0];
+    const header = src.getRow(info.headerRow).getCell(c).value ?? `Col ${c}`;
+
+    const sectionTitle = ws.getRow(cursor).getCell(1);
+    sectionTitle.value = `TOP / BOTTOM BY ${String(header).toUpperCase()}`;
+    sectionTitle.font = { name: FONT_NAME, size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+    sectionTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } };
+    sectionTitle.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+    ws.mergeCells(cursor, 1, cursor, 16);
+    ws.getRow(cursor).height = 24;
+    cursor++;
+
+    // header
+    ['Rank', 'Label', String(header), 'Bar'].forEach((t, i) => {
+      const widths = [1, 4, 3, 8];
+      const startCol = [1, 2, 6, 9][i];
+      const endCol = startCol + widths[i] - 1;
+      const cell = ws.getRow(cursor).getCell(startCol);
+      cell.value = t;
+      cell.font = { name: FONT_NAME, size: 11, bold: true, color: { argb: NAVY } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT_BLUE } };
+      cell.alignment = { horizontal: i === 2 ? 'right' : 'left', vertical: 'middle', indent: 1 };
+      cell.border = thinBorder;
+      if (endCol > startCol) ws.mergeCells(cursor, startCol, cursor, endCol);
+    });
+    ws.getRow(cursor).height = 22;
+    cursor++;
+
+    const rows = [];
+    for (let r = info.firstData; r <= info.lastData; r++) {
+      const label = src.getRow(r).getCell(labelCol).value;
+      const val = src.getRow(r).getCell(c).value;
+      if (label !== null && label !== undefined && isNum(val)) rows.push({ label, val });
+    }
+    rows.sort((a, b) => b.val - a.val);
+    const show = rows.slice(0, 5).concat(rows.length > 10 ? rows.slice(-5) : []);
+    const maxAbs = Math.max(...rows.map(r => Math.abs(r.val)), 1);
+
+    show.forEach((r, i) => {
+      const rowN = cursor + i;
+      const alt = (i % 2 === 1);
+      const rankCell = ws.getRow(rowN).getCell(1);
+      rankCell.value = i + 1;
+
+      const labelCell = ws.getRow(rowN).getCell(2);
+      labelCell.value = String(r.label);
+      ws.mergeCells(rowN, 2, rowN, 5);
+
+      const valCell = ws.getRow(rowN).getCell(6);
+      valCell.value = r.val;
+      valCell.numFmt = Number.isInteger(r.val) ? '#,##0' : '#,##0.00';
+      ws.mergeCells(rowN, 6, rowN, 8);
+
+      const barLen = Math.max(1, Math.round((Math.abs(r.val) / maxAbs) * 24));
+      const barCell = ws.getRow(rowN).getCell(9);
+      barCell.value = '█'.repeat(barLen);
+      barCell.font = { name: 'Consolas', size: 10, color: { argb: r.val < 0 ? 'FFB5394B' : NAVY } };
+      ws.mergeCells(rowN, 9, rowN, 16);
+
+      [rankCell, labelCell, valCell, barCell].forEach((cell, j) => {
+        if (!cell.font) cell.font = { name: FONT_NAME, size: 10, color: { argb: 'FF222222' } };
+        if (j === 0) cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        else if (j === 1) cell.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+        else if (j === 2) cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        else cell.alignment = { horizontal: 'left', vertical: 'middle' };
+        cell.border = thinBorder;
+        if (alt) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ROW_ALT } };
+      });
+      ws.getRow(rowN).height = 20;
+    });
+    cursor += show.length + 2;
+  }
+
+  // Summary stats
+  if (opts.summary) {
+    const sectionTitle = ws.getRow(cursor).getCell(1);
+    sectionTitle.value = 'SUMMARY STATISTICS';
+    sectionTitle.font = { name: FONT_NAME, size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+    sectionTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } };
+    sectionTitle.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+    ws.mergeCells(cursor, 1, cursor, 16);
+    ws.getRow(cursor).height = 24;
+    cursor++;
+
+    const headers = ['Metric', 'Count', 'Sum', 'Average', 'Min', 'Max'];
+    const colSpans = [4, 2, 2, 2, 2, 2];
+    let cc = 1;
+    headers.forEach((h, i) => {
+      const cell = ws.getRow(cursor).getCell(cc);
+      cell.value = h;
+      cell.font = { name: FONT_NAME, size: 11, bold: true, color: { argb: NAVY } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT_BLUE } };
+      cell.alignment = { horizontal: i === 0 ? 'left' : 'right', vertical: 'middle', indent: 1 };
+      cell.border = thinBorder;
+      if (colSpans[i] > 1) ws.mergeCells(cursor, cc, cursor, cc + colSpans[i] - 1);
+      cc += colSpans[i];
+    });
+    ws.getRow(cursor).height = 22;
+    cursor++;
+
+    numCols.forEach((c, idx) => {
+      const header = src.getRow(info.headerRow).getCell(c).value ?? `Col ${c}`;
+      const vals = [];
+      for (let r = info.firstData; r <= info.lastData; r++) {
+        const v = src.getRow(r).getCell(c).value;
+        if (isNum(v)) vals.push(v);
+      }
+      if (!vals.length) return;
+      const sum = vals.reduce((a, b) => a + b, 0);
+      const avg = sum / vals.length;
+      const stats = [String(header), vals.length, sum, avg, Math.min(...vals), Math.max(...vals)];
+      const alt = (idx % 2 === 1);
+      let col = 1;
+      stats.forEach((val, i) => {
+        const cell = ws.getRow(cursor).getCell(col);
+        cell.value = val;
+        if (i > 0) cell.numFmt = Number.isInteger(val) ? '#,##0' : '#,##0.00';
+        cell.font = { name: FONT_NAME, size: 10, bold: i === 0, color: { argb: i === 0 ? NAVY : 'FF222222' } };
+        cell.alignment = { horizontal: i === 0 ? 'left' : 'right', vertical: 'middle', indent: 1 };
+        cell.border = thinBorder;
+        if (alt) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ROW_ALT } };
+        if (colSpans[i] > 1) ws.mergeCells(cursor, col, cursor, col + colSpans[i] - 1);
+        col += colSpans[i];
+      });
+      ws.getRow(cursor).height = 20;
+      cursor++;
+    });
+  }
+}
+
+// =========================================================
+// UI wiring
+// =========================================================
+const fileInput = document.getElementById('file');
+const drop = document.getElementById('drop');
+const fname = document.getElementById('fname');
+const goBtn = document.getElementById('go');
+const statusEl = document.getElementById('status');
+const bar = document.getElementById('bar');
+const dashChk = document.getElementById('dash');
+const dashOpts = document.getElementById('dashOpts');
+
+let chosenFile = null;
+
+drop.addEventListener('click', () => fileInput.click());
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('hover'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('hover'));
+drop.addEventListener('drop', e => {
+  e.preventDefault(); drop.classList.remove('hover');
+  if (e.dataTransfer.files.length) { fileInput.files = e.dataTransfer.files; handleFile(); }
+});
+fileInput.addEventListener('change', handleFile);
+
+function handleFile() {
+  chosenFile = fileInput.files[0] || null;
+  fname.textContent = chosenFile ? chosenFile.name : '';
+  goBtn.disabled = !chosenFile;
+  statusEl.textContent = '';
+  statusEl.className = 'status';
+}
+
+dashChk.addEventListener('change', () => {
+  dashOpts.style.display = dashChk.checked ? 'flex' : 'none';
+});
+
+function setStatus(msg, cls = '') {
+  statusEl.textContent = msg;
+  statusEl.className = 'status ' + cls;
+}
+
+goBtn.addEventListener('click', async () => {
+  if (!chosenFile) return;
+  goBtn.disabled = true;
+  bar.style.display = 'block'; bar.value = 10;
+  setStatus('Reading file…');
+
+  try {
+    const buf = await chosenFile.arrayBuffer();
+    bar.value = 30;
+
+    // Parse with SheetJS (robust against shared-formula quirks), then rebuild in ExcelJS
+    const srcWb = XLSX.read(buf, { type: 'array', cellNF: true, cellDates: true, cellFormula: false });
+    bar.value = 45;
+
+    const wb = new ExcelJS.Workbook();
+    srcWb.SheetNames.forEach(sn => {
+      const sh = srcWb.Sheets[sn];
+      const ws = wb.addWorksheet(sn);
+      if (!sh || !sh['!ref']) return;
+      const range = XLSX.utils.decode_range(sh['!ref']);
+      for (let R = range.s.r; R <= range.e.r; R++) {
+        for (let C = range.s.c; C <= range.e.c; C++) {
+          const addr = XLSX.utils.encode_cell({ r: R, c: C });
+          const cell = sh[addr];
+          if (!cell) continue;
+          const dst = ws.getCell(R + 1, C + 1);
+          let v = cell.v;
+          if (cell.t === 'd' && v instanceof Date) {
+            dst.value = v;
+          } else if (cell.t === 'n') {
+            dst.value = typeof v === 'number' ? v : Number(v);
+          } else if (cell.t === 'b') {
+            dst.value = !!v;
+          } else {
+            dst.value = v;
+          }
+          if (cell.z) dst.numFmt = cell.z;
+        }
+      }
+      // Preserve merged ranges from source
+      if (sh['!merges']) {
+        sh['!merges'].forEach(m => {
+          try { ws.mergeCells(m.s.r + 1, m.s.c + 1, m.e.r + 1, m.e.c + 1); } catch (e) {}
+        });
+      }
+    });
+    bar.value = 55;
+
+    const title = document.getElementById('title').value.trim() || null;
+    setStatus('Restyling…');
+    wb.eachSheet(ws => styleWorksheet(ws, title));
+    bar.value = 75;
+
+    if (dashChk.checked) {
+      setStatus('Building dashboard…');
+      const opts = {};
+      document.querySelectorAll('input.chart:checked').forEach(cb => opts[cb.value] = true);
+      addDashboard(wb, opts);
+    }
+    bar.value = 90;
+
+    setStatus('Writing file…');
+    const out = await wb.xlsx.writeBuffer();
+    const blob = new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const base = chosenFile.name.replace(/\.xlsx$/i, '');
+    a.href = url; a.download = `${base} — designed.xlsx`;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+
+    bar.value = 100;
+    setStatus('Done — download started.', 'ok');
+  } catch (err) {
+    console.error(err);
+    setStatus('Error: ' + (err.message || err), 'err');
+  } finally {
+    goBtn.disabled = false;
+    setTimeout(() => { bar.style.display = 'none'; bar.value = 0; }, 1200);
+  }
+});
+</script>
+</body>
+</html>
